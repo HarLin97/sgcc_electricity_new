@@ -6,14 +6,6 @@ import time
 import random
 import base64
 from datetime import datetime
-from selenium import webdriver
-from selenium.webdriver import ActionChains
-from selenium.webdriver.edge.service import Service as EdgeService
-from webdriver_manager.microsoft import EdgeChromiumDriverManager
-from selenium.webdriver.chrome.service import Service as ChromeService
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.support.wait import WebDriverWait
 from sensor_updator import SensorUpdator
 from error_watcher import ErrorWatcher
 from typing import Optional
@@ -25,7 +17,7 @@ import numpy as np
 from io import BytesIO
 from PIL import Image
 from onnx import ONNX
-import platform
+from browser_driver import BrowserDriver, By, EC, WebDriverWait
 
 
 def base64_to_PLI(base64_str: str):
@@ -135,7 +127,13 @@ class DataFetcher:
     def _sliding_track(self, driver, distance):
         """Human-like sliding: accelerate → cruise → decelerate → micro-rebound."""
         slider = driver.find_element(By.CLASS_NAME, "slide-verify-slider-mask-item")
-        ActionChains(driver).click_and_hold(slider).perform()
+        box = slider._locator.bounding_box()
+        if not box:
+            raise ValueError("slider not found")
+        start_x = box["x"] + box["width"] / 2
+        start_y = box["y"] + box["height"] / 2
+        driver.page.mouse.move(start_x, start_y)
+        driver.page.mouse.down()
 
         moved = 0
         accel_end = distance * 0.4
@@ -155,53 +153,40 @@ class DataFetcher:
 
             step = min(step, remaining)
             y_jitter = random.uniform(-1, 1)
-            ActionChains(driver).move_by_offset(xoffset=step, yoffset=y_jitter).perform()
+            driver.page.mouse.move(start_x + moved + step, start_y + y_jitter)
             moved += step
             time.sleep(delay)
 
         # micro-rebound before releasing
         rebound = random.randint(1, 3)
-        ActionChains(driver).move_by_offset(xoffset=-rebound, yoffset=0).perform()
+        driver.page.mouse.move(start_x + moved - rebound, start_y)
         time.sleep(random.uniform(0.05, 0.15))
-        ActionChains(driver).release().perform()
+        driver.page.mouse.up()
 
     def insert_expand_data(self, data:dict):
         self.db.insert_expand_data(data)
                 
     def _get_webdriver(self):
-        if platform.system() == 'Windows':
-            driver = webdriver.Edge(service=EdgeService(EdgeChromiumDriverManager(
-            url="https://msedgedriver.microsoft.com/",
-            latest_release_url="https://msedgedriver.microsoft.com/LATEST_RELEASE").install()))
-        else:
-            chrome_options = webdriver.ChromeOptions()
-            chrome_options.add_argument("--headless=new")
-            chrome_options.add_argument("--no-sandbox")
-            chrome_options.add_argument("--disable-gpu")
-            chrome_options.add_argument("--disable-dev-shm-usage")
-            chrome_options.add_argument("--start-maximized")
-
-            # --- 规避反爬 ---
-            chrome_options.add_argument("--disable-blink-features=AutomationControlled")
-            chrome_options.add_experimental_option("excludeSwitches", ["enable-automation"])
-            chrome_options.add_experimental_option("useAutomationExtension", False)
-            chrome_options.add_argument(
-                "user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-
-            # 指定 chromium 和 chromedriver 的路径
-            if 'PYTHON_IN_DOCKER' in os.environ:
-                chrome_options.binary_location = "/usr/bin/chromium"
-                service = ChromeService(executable_path="/usr/bin/chromedriver")
-            else:
-                service = ChromeService()
-
-            driver = webdriver.Chrome(
-                options=chrome_options,
-                service=service,
-            )
-            driver.implicitly_wait(self.DRIVER_IMPLICITY_WAIT_TIME)
-        return driver
+        headless = os.getenv("HEADLESS", "true").lower() == "true"
+        args = [
+            "--no-sandbox",
+            "--disable-gpu",
+            "--disable-dev-shm-usage",
+            "--start-maximized",
+            "--disable-blink-features=AutomationControlled",
+        ]
+        user_agent = (
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        )
+        executable_path = "/usr/bin/chromium" if "PYTHON_IN_DOCKER" in os.environ else None
+        return BrowserDriver.launch(
+            headless=headless,
+            args=args,
+            user_agent=user_agent,
+            executable_path=executable_path,
+            default_timeout_s=float(self.DRIVER_IMPLICITY_WAIT_TIME),
+        )
 
     @ErrorWatcher.watch
     def _login(self, driver, phone_code = False):

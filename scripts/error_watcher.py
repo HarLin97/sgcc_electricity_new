@@ -109,11 +109,18 @@ class ErrorWatcher:
         screenshot_path = os.path.join(self.screenshot_dir, f'error_{timestamp}.png')
         
         try:
-            self.driver.save_screenshot(screenshot_path)
+            if hasattr(driver, "save_screenshot"):
+                driver.save_screenshot(screenshot_path)
+            elif hasattr(driver, "screenshot"):
+                driver.screenshot(path=screenshot_path)
+            elif hasattr(driver, "page") and hasattr(driver.page, "screenshot"):
+                driver.page.screenshot(path=screenshot_path)
+            else:
+                logging.error("Unsupported driver type for taking screenshots.")
+                return
             logging.error(f"Error occurred: {error_message}. Screenshot saved to {screenshot_path}")
         except Exception as e:
             logging.error(f"Failed to save screenshot: {e}")
             # do not raise the exception here to avoid masking the original error
         finally:
             pass
-
